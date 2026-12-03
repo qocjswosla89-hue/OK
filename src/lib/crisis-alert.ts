@@ -14,22 +14,27 @@ const SPREAD_HOURS = 3;
 const SPREAD_MIN = 3;        // 같은 건 3시간 새 3건 이상이면 확산 경고
 const QUIET_FROM = 23, QUIET_TO = 7; // 이 시간(KST)엔 카톡 생략 — 알림 목록·아침 브리핑에서 확인
 
+// 배구·당구·럭비 경기 결과(패배·연패)는 논조가 '부정'으로 나와도 위기가 아님 → 알림 제외
+const SPORTS = /배구|V-?리그|프로배구|세트|감독|득점|선수|코트|럭비|당구|PBA|LPBA|스포츠|구단|읏맨/;
+const isSports = (r: Row) => SPORTS.test(String(r.title || "")) || /스포츠|sports/i.test(String(r.article_section || ""));
+
 export interface CrisisAlertResult { alerted: number; spreading: number; kakao?: string }
 
 async function ensureColumn() {
   await sql`ALTER TABLE news_monitoring ADD COLUMN IF NOT EXISTS alerted_at TIMESTAMPTZ`;
 }
 
-type Row = { id: string | number; title: string; source_url: string; outlet_name: string | null; reporter_name: string | null; published_date: string; sentiment?: string };
+type Row = { id: string | number; title: string; article_section?: string | null; source_url: string; outlet_name: string | null; reporter_name: string | null; published_date: string; sentiment?: string };
 
 export async function runCrisisAlert(): Promise<CrisisAlertResult> {
   await ensureColumn();
-  const fresh = (await sql`
+  const claimed = (await sql`
     UPDATE news_monitoring SET alerted_at = NOW()
     WHERE alerted_at IS NULL AND sentiment = '부정'
       AND published_date >= NOW() - make_interval(hours => ${LOOKBACK_HOURS}::int)
-    RETURNING id, title, source_url, outlet_name, reporter_name, published_date
+    RETURNING id, title, source_url, outlet_name, reporter_name, published_date, article_section
   `) as Row[];
+  const fresh = claimed.filter((r) => !isSports(r));
   if (fresh.length === 0) return { alerted: 0, spreading: 0 };
 
   // 확산 판단용: 최근 기사 전체(논조 무관)
