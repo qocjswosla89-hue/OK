@@ -6,6 +6,7 @@ import { backfillArticleMeta } from "@/lib/article-meta";
 import { cleanupOldAttachments } from "@/lib/blob-cleanup";
 import { crawlPeopleNews } from "@/lib/people-news";
 import { classifyPending } from "@/lib/sentiment";
+import { runCrisisAlert } from "@/lib/crisis-alert";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,6 +21,7 @@ const META_DEADLINE_MS = 245000;
 const STEPS: { name: string; run: (startedAt: number) => Promise<unknown> }[] = [
   { name: "ok-news", run: () => crawlOkNews() },
   { name: "sentiment", run: () => classifyPending(150) }, // 수집 때 분류가 빠진 기사 논조 다시 분류
+  { name: "crisis-alert", run: () => runCrisisAlert() }, // 새 부정 기사 알림 (매시간 수집과 같은 로직, 중복 발송 없음)
   { name: "promote-releases", run: () => promoteNewsToReleases() }, // 새 기사 중 보도자료 → 메인 '보도자료' 목록
   { name: "competitors", run: () => crawlCompetitors() },
   { name: "dart", run: () => crawlDart() },

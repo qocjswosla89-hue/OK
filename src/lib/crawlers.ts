@@ -70,12 +70,13 @@ export interface OkNewsResult {
 
 const CURSOR_KEY = "news_crawl_cursor"; // 마지막으로 끝까지 수집한 실행의 시작 시각
 const OVERLAP_MS = 12 * 3600000;        // 네이버에 늦게 올라오는 기사 대비 겹쳐서 다시 훑음 (URL로 중복 제거)
-const TIME_BUDGET_MS = 150000;          // cron 한 번(300초)에 경쟁사·공시·기자 확인·브리핑도 돌아야 함 — 못 끝내면 커서를 안 옮겨 다음 실행이 이어받음
+const DEFAULT_TIME_BUDGET_MS = 150000;          // cron 한 번(300초)에 경쟁사·공시·기자 확인·브리핑도 돌아야 함 — 못 끝내면 커서를 안 옮겨 다음 실행이 이어받음
 
 type NaverItem = { title: string; summary: string; sourceUrl: string; naverLink: string | null; published: Date };
 
-export async function crawlOkNews(opts?: { fromDate?: string; toDate?: string }): Promise<OkNewsResult> {
+export async function crawlOkNews(opts?: { fromDate?: string; toDate?: string; timeBudgetMs?: number }): Promise<OkNewsResult> {
   const t0 = Date.now();
+  const TIME_BUDGET_MS = opts?.timeBudgetMs ?? DEFAULT_TIME_BUDGET_MS; // 매시간 수집은 짧게
   await ensureSentimentColumn();
   await ensureArticleMetaColumns();
 

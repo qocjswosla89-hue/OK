@@ -1,0 +1,24 @@
+# 매시간 OK 관련 뉴스 수집 + 부정 기사 알림 (okpr /api/cron/hourly)
+# Vercel 무료 요금제 cron은 하루 2개라 GitHub 예약 실행으로 보충. 매시 30분(하루 2번 cron은 정각 → 안 겹침)
+# 키: 저장소 Settings > Secrets > OKPR_HOURLY_KEY (okpr DB엔 SHA-256만 등록)
+name: hourly-crawl
+on:
+  schedule:
+    - cron: "30 * * * *"
+  workflow_dispatch: {}
+permissions: {}
+jobs:
+  crawl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: okpr 매시간 수집 호출
+        env:
+          KEY: ${{ secrets.OKPR_HOURLY_KEY }}
+        run: |
+          code=$(curl -sS -o out.json -w "%{http_code}" --max-time 90 \
+            -H "Authorization: Bearer $KEY" https://okpr.vercel.app/api/cron/hourly)
+          echo "HTTP $code"
+          # 공개 저장소라 로그엔 단계별 성공 여부만 (기사 내용은 남기지 않음)
+          jq -c '[.results[]? | {step, ok, ms}]' out.json || true
+          test "$code" = "200"

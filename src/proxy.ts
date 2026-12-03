@@ -38,6 +38,8 @@ const PUBLIC: { path: RegExp; methods: Method[] }[] = [
   // 카카오 로그인 콜백(서명 state로 자체 검증)·브리핑 상세(카톡 서명 링크 또는 관리자로 자체 검증)
   { path: /^\/api\/kakao\/callback$/, methods: ["GET"] },
   { path: /^\/api\/briefing$/, methods: ["GET"] },
+  // 매시간 수집(GitHub 예약 실행) — 라우트에서 키 해시로 자체 검증
+  { path: /^\/api\/cron\/hourly$/, methods: ["GET"] },
   // 챗봇
   { path: /^\/api\/chatbot$/, methods: ["POST"] },
   { path: /^\/api\/data\/chat-logs$/, methods: ["POST"] },
