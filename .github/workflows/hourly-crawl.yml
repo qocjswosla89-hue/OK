@@ -1,22 +1,33 @@
 # 매시간 OK 관련 뉴스 수집 + 부정 기사 알림 (okpr /api/cron/hourly)
-# Vercel 무료 요금제 cron은 하루 2개라 GitHub 예약 실행으로 보충. 매시 30분(하루 2번 cron은 정각 → 안 겹침)
+# Vercel 무료 요금제 cron은 하루 2개라 GitHub 예약 실행으로 보충.
+# 정각(0분)은 GitHub 문서가 혼잡하다고 적은 시각이라 피하고, 7·27·47분에 세 번 시도한다.
+#   → 한 번이 지연·드롭돼도 20분 안에 다음 시도가 있고, 수집기는 커서로 밀린 구간을 따라잡는다.
 # 키: 저장소 Settings > Secrets > OKPR_HOURLY_KEY (okpr DB엔 SHA-256만 등록)
+# 2026-12-03: 09:05 UTC에 처음 추가한 뒤 30분 예약이 6시간 넘게 한 번도 안 돌아
+#             (실행 기록 0건, 수동 실행만 성공) cron을 7·27·47분으로 바꿔 다시 등록한다.
 name: hourly-crawl
 on:
   schedule:
-    - cron: "30 * * * *"
+    - cron: "7 * * * *"
+    - cron: "27 * * * *"
+    - cron: "47 * * * *"
   workflow_dispatch: {}
 permissions: {}
+concurrency:
+  group: hourly-crawl
+  cancel-in-progress: false
 jobs:
   crawl:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
       - name: okpr 매시간 수집 호출
         env:
           KEY: ${{ secrets.OKPR_HOURLY_KEY }}
         run: |
+          echo "예약: ${{ github.event.schedule }} / 이벤트: ${{ github.event_name }}"
           code=$(curl -sS -o out.json -w "%{http_code}" --max-time 90 \
+            --retry 2 --retry-delay 5 \
             -H "Authorization: Bearer $KEY" https://okpr.vercel.app/api/cron/hourly)
           echo "HTTP $code"
           # 공개 저장소라 로그엔 단계별 성공 여부만 (기사 내용은 남기지 않음)
