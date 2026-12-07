@@ -15,16 +15,33 @@ const SPREAD_MIN = 3;        // 같은 건 3시간 새 3건 이상이면 확산 
 const QUIET_FROM = 23, QUIET_TO = 7; // 이 시간(KST)엔 카톡 생략 — 알림 목록·아침 브리핑에서 확인
 
 // 배구·당구·럭비 경기 결과(패배·연패)는 논조가 '부정'으로 나와도 위기가 아님 → 알림 제외
-const SPORTS = /배구|V-?리그|프로배구|세트|감독|득점|선수|코트|럭비|당구|PBA|LPBA|스포츠|구단|읏맨/;
-const isSports = (r: Row) => SPORTS.test(String(r.title || "")) || /스포츠|sports/i.test(String(r.article_section || ""));
+// 제목에 경기 용어·V리그 팀명이 있거나, 스포츠 매체·스포츠 섹션 기사면 스포츠로 봄.
+// 같은 건으로 묶이는 최근 기사 중 하나라도 스포츠면 그 건 전체를 스포츠로 봄 ("비예나 합류 후 박철우 매직"처럼 용어가 없는 제목 대비)
+const SPORTS = new RegExp([
+  "배구|V-?리그|프로배구|세트|감독|득점|선수|코트|럭비|당구|PBA|LPBA|스포츠|구단|읏맨",
+  "연승|연패|완승|완패|진땀승|역전승|셧아웃|블로킹|공격수|세터|맹폭|외국인 선수|[0-9]+점",
+  "우리카드|대한항공|삼성화재|한국전력|KB손해보험|현대건설|흥국생명|도로공사|GS칼텍스|IBK기업은행|정관장|페퍼저축은행",
+].join("|"));
+const SPORTS_OUTLET = /OSEN|스포츠|스포티비|SPOTV|엑스포츠|마이데일리|점프볼|더스파이크|STN|thesportstimes|sportsseoul|sportschosun|xportsnews|mydaily|spotvnews|osen\./i;
+const isSports = (r: Row) =>
+  SPORTS.test(String(r.title || "")) ||
+  /스포츠|sports/i.test(String(r.article_section || "")) ||
+  SPORTS_OUTLET.test(`${r.outlet_name || ""} ${r.source_url || ""}`);
 
-export interface CrisisAlertResult { alerted: number; spreading: number; kakao?: string }
+// 단, 배구단도 우리 회사 일이므로 경기 결과가 아닌 논란·사건(폭행·징계·음주·경질 등)은 알림 (제목 앞에 [배구단] 표시)
+const SPORTS_ISSUE = /폭행|폭언|논란|징계|음주|비위|갑질|경질|사퇴|사과문|성희롱|성추행|도핑|승부조작|학폭|구설|고소|고발|소송|퇴출|물의|사건|사고|부상 은폐|임금 체불|해체|매각/;
+
+const REPEAT_HOURS = 36;     // 이미 알린 건과 같은 건이면 다시 알리지 않음 (같은 업계 기사가 매시간 따로 알림 가던 문제)
+const ESCALATE_MIN = 5;      // 이미 알린 건이라도 3시간 새 5건 이상 쏟아지면 '확산' 한 번 더 알림
+
+export interface CrisisAlertResult { alerted: number; spreading: number; repeats?: number; sports?: number; kakao?: string }
 
 async function ensureColumn() {
   await sql`ALTER TABLE news_monitoring ADD COLUMN IF NOT EXISTS alerted_at TIMESTAMPTZ`;
 }
 
-type Row = { id: string | number; title: string; article_section?: string | null; source_url: string; outlet_name: string | null; reporter_name: string | null; published_date: string; sentiment?: string };
+type Row = { id: string | number; title: string; article_section?: string | null; source_url: string; outlet_name: string | null; reporter_name: string | null; published_date: string; sentiment?: string; alerted_at?: string | null };
+type Story = { at: number; words: string[] };
 
 export async function runCrisisAlert(): Promise<CrisisAlertResult> {
   await ensureColumn();
@@ -34,37 +51,59 @@ export async function runCrisisAlert(): Promise<CrisisAlertResult> {
       AND published_date >= NOW() - make_interval(hours => ${LOOKBACK_HOURS}::int)
     RETURNING id, title, source_url, outlet_name, reporter_name, published_date, article_section
   `) as Row[];
-  const fresh = claimed.filter((r) => !isSports(r));
-  if (fresh.length === 0) return { alerted: 0, spreading: 0 };
+  if (claimed.length === 0) return { alerted: 0, spreading: 0 };
+  const claimedIds = new Set(claimed.map((r) => String(r.id)));
 
-  // 확산 판단용: 최근 기사 전체(논조 무관)
+  const asStory = (r: Row): Story => ({ at: new Date(r.published_date).getTime(), words: keywords(String(r.title || "")) });
+  // 같은 건 판단용 최근 기사(논조 무관): 확산 수 세기 + 스포츠 건 판별 + 이미 알린 건 확인
   const recent = (await sql`
-    SELECT id, title, source_url, outlet_name, published_date
+    SELECT id, title, source_url, outlet_name, published_date, article_section, sentiment, alerted_at
     FROM news_monitoring
-    WHERE published_date >= NOW() - make_interval(hours => ${SPREAD_HOURS}::int)
+    WHERE published_date >= NOW() - make_interval(hours => ${REPEAT_HOURS}::int)
   `) as Row[];
-  const asStory = (r: Row) => ({ at: new Date(r.published_date).getTime(), words: keywords(String(r.title || "")) });
   const recentStories = recent.map((r) => ({ r, s: asStory(r) }));
+  const spreadCut = Date.now() - SPREAD_HOURS * 3600000;
+  const alertedBefore = recentStories.filter((x) => x.r.alerted_at && x.r.sentiment === "부정" && !claimedIds.has(String(x.r.id)) && !isSports(x.r));
+  const escalated = await loadEscalated();
 
   // 새 부정 기사를 같은 건끼리 묶기
-  const groups: { lead: Row; items: Row[]; spread: number; outlets: Set<string> }[] = [];
-  for (const r of fresh.sort((a, b) => +new Date(a.published_date) - +new Date(b.published_date))) {
+  const groups: { lead: Row; items: Row[]; spread: number; outlets: Set<string>; repeat: boolean; sports?: boolean }[] = [];
+  let sports = 0;
+  for (const r of claimed.sort((a, b) => +new Date(a.published_date) - +new Date(b.published_date))) {
     const s = asStory(r);
     const g = groups.find((x) => sameStory(asStory(x.lead), s));
     if (g) { g.items.push(r); continue; }
     const same = recentStories.filter((x) => sameStory(x.s, s));
-    const outlets = new Set(same.map((x) => outletName(x.r)));
+    const sportsCtx = isSports(r) || same.some((x) => isSports(x.r));
+    if (sportsCtx && !SPORTS_ISSUE.test(String(r.title || ""))) { sports++; continue; } // 경기 결과는 위기 아님
+    const inWindow = same.filter((x) => x.s.at >= spreadCut);
+    const outlets = new Set(inWindow.map((x) => outletName(x.r)));
     outlets.add(outletName(r));
-    groups.push({ lead: r, items: [r], spread: Math.max(same.length, 1), outlets });
+    const repeat = alertedBefore.some((x) => sameStory(x.s, s));
+    groups.push({ lead: r, items: [r], spread: Math.max(inWindow.length, 1), outlets, repeat, sports: sportsCtx });
   }
 
-  const lines = groups.map((g) => {
+  // 이미 알린 건은 빼되, 3시간 새 5건 이상으로 번졌고 아직 확산 알림을 안 했으면 한 번 더
+  const toSend = groups.filter((g) => {
+    if (!g.repeat) return true;
+    if (g.spread < ESCALATE_MIN) return false;
+    const s = asStory(g.lead);
+    if (escalated.some((e) => sameStory(e, s))) return false;
+    escalated.push(s);
+    return true;
+  });
+  const repeats = groups.length - toSend.length;
+  await saveEscalated(escalated);
+  if (toSend.length === 0) return { alerted: 0, spreading: 0, repeats, sports };
+  const fresh = toSend.flatMap((g) => g.items);
+
+  const lines = toSend.map((g) => {
     const tag = g.spread >= SPREAD_MIN ? `[확산 ${SPREAD_HOURS}시간 ${g.spread}건·${g.outlets.size}개 매체] ` : "";
     const who = [outletName(g.lead), g.lead.reporter_name].filter(Boolean).join(" ");
     const more = g.items.length > 1 ? ` 외 ${g.items.length - 1}건` : "";
-    return `${tag}${g.lead.title} (${who})${more}`;
+    return `${tag}${g.sports ? "[배구단] " : ""}${g.lead.title} (${who})${more}`;
   });
-  const spreading = groups.filter((g) => g.spread >= SPREAD_MIN).length;
+  const spreading = toSend.filter((g) => g.spread >= SPREAD_MIN).length;
   const head = spreading > 0 ? `부정 기사 ${fresh.length}건 · 확산 중 ${spreading}건` : `부정 기사 ${fresh.length}건`;
 
   await sql`INSERT INTO notifications (title, message, type, read)
@@ -85,7 +124,20 @@ export async function runCrisisAlert(): Promise<CrisisAlertResult> {
       kakao = `error: ${e instanceof Error ? e.message : String(e)}`;
     }
   }
-  return { alerted: fresh.length, spreading, kakao };
+  return { alerted: fresh.length, spreading, repeats, sports, kakao };
+}
+
+// 확산 재알림을 이미 보낸 건 (36시간 보관)
+async function loadEscalated(): Promise<Story[]> {
+  const rows = (await sql`SELECT value FROM site_config WHERE key = 'crisis_escalated'`.catch(() => [])) as { value: string }[];
+  try {
+    const list = JSON.parse(rows[0]?.value || "[]") as Story[];
+    return list.filter((x) => x.at >= Date.now() - REPEAT_HOURS * 3600000);
+  } catch { return []; }
+}
+async function saveEscalated(list: Story[]) {
+  await sql`INSERT INTO site_config (key, value) VALUES ('crisis_escalated', ${JSON.stringify(list.slice(-50))})
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`.catch(() => {});
 }
 
 function outletName(r: Row): string {

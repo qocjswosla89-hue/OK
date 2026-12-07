@@ -30,6 +30,11 @@ async function authorized(req: Request): Promise<boolean> {
 
 export async function GET(req: Request) {
   if (!(await authorized(req))) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
+  // 외부 예약 서비스와 GitHub 예약이 같은 시각에 부르면 같은 기사가 두 번 저장될 수 있음 → 10분 점유 (원자적 선점)
+  await sql`INSERT INTO site_config (key, value) VALUES ('hourly_lock', '1970-01-01T00:00:00Z') ON CONFLICT (key) DO NOTHING`;
+  const lease = await sql`UPDATE site_config SET value = ${new Date().toISOString()}, updated_at = NOW()
+    WHERE key = 'hourly_lock' AND value::timestamptz < NOW() - INTERVAL '10 minutes' RETURNING key`;
+  if (lease.length === 0) return NextResponse.json({ skipped: "최근 10분 안에 이미 실행됨" });
   const results: { step: string; ok: boolean; ms: number; detail?: unknown; error?: string }[] = [];
   const step = async (name: string, run: () => Promise<unknown>) => {
     const t0 = Date.now();
