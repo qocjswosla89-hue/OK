@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { sql } from "@/lib/db";
 
+// 서버 내부 기록 — 공개 조회(로그인 없이 가능)에서 제외
+const INTERNAL_KEYS = new Set(["hourly_cron_key_sha256", "hourly_lock", "hourly_last_summary", "crisis_escalated", "last_crawl_summary", "people_last_crawl"]);
+
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const keys = searchParams.get("keys");
@@ -14,7 +17,7 @@ export async function GET(req: Request) {
     }
     const map: Record<string, string> = {};
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    data.forEach((r: any) => { map[r.key] = r.value; });
+    data.forEach((r: any) => { if (!INTERNAL_KEYS.has(r.key)) map[r.key] = r.value; });
     return NextResponse.json(map);
   } catch (e) {
     console.error(e);

@@ -34,7 +34,8 @@ const SPORTS_ISSUE = /폭행|폭언|논란|징계|음주|비위|갑질|경질|�
 const REPEAT_HOURS = 36;     // 이미 알린 건과 같은 건이면 다시 알리지 않음 (같은 업계 기사가 매시간 따로 알림 가던 문제)
 const ESCALATE_MIN = 5;      // 이미 알린 건이라도 3시간 새 5건 이상 쏟아지면 '확산' 한 번 더 알림
 
-export interface CrisisAlertResult { alerted: number; spreading: number; repeats?: number; sports?: number; kakao?: string }
+export interface CrisisAlertResult { alerted: number; spreading: number; repeats?: number; sports?: number; kakao?: string; head?: string; items?: CrisisItem[] }
+export interface CrisisItem { text: string; url: string; spreading: boolean; escalation: boolean; volleyball: boolean }
 
 async function ensureColumn() {
   await sql`ALTER TABLE news_monitoring ADD COLUMN IF NOT EXISTS alerted_at TIMESTAMPTZ`;
@@ -97,12 +98,20 @@ export async function runCrisisAlert(): Promise<CrisisAlertResult> {
   if (toSend.length === 0) return { alerted: 0, spreading: 0, repeats, sports };
   const fresh = toSend.flatMap((g) => g.items);
 
-  const lines = toSend.map((g) => {
+  // 피클(폰 전달)용: 걸러진 알림 그대로 + 기사 링크. 매시간 수집 응답(키 보유자만)으로 나감
+  const items = toSend.map((g) => {
     const tag = g.spread >= SPREAD_MIN ? `[확산 ${SPREAD_HOURS}시간 ${g.spread}건·${g.outlets.size}개 매체] ` : "";
     const who = [outletName(g.lead), g.lead.reporter_name].filter(Boolean).join(" ");
     const more = g.items.length > 1 ? ` 외 ${g.items.length - 1}건` : "";
-    return `${tag}${g.sports ? "[배구단] " : ""}${g.lead.title} (${who})${more}`;
+    return {
+      text: `${tag}${g.sports ? "[배구단] " : ""}${g.lead.title} (${who})${more}`,
+      url: String(g.lead.source_url || ""),
+      spreading: g.spread >= SPREAD_MIN,
+      escalation: g.repeat,
+      volleyball: !!g.sports,
+    };
   });
+  const lines = items.map((i) => i.text);
   const spreading = toSend.filter((g) => g.spread >= SPREAD_MIN).length;
   const head = spreading > 0 ? `부정 기사 ${fresh.length}건 · 확산 중 ${spreading}건` : `부정 기사 ${fresh.length}건`;
 
@@ -124,7 +133,7 @@ export async function runCrisisAlert(): Promise<CrisisAlertResult> {
       kakao = `error: ${e instanceof Error ? e.message : String(e)}`;
     }
   }
-  return { alerted: fresh.length, spreading, repeats, sports, kakao };
+  return { alerted: fresh.length, spreading, repeats, sports, kakao, head, items };
 }
 
 // 확산 재알림을 이미 보낸 건 (36시간 보관)

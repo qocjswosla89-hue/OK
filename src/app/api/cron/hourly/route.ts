@@ -47,7 +47,14 @@ export async function GET(req: Request) {
   await step("crisis-alert", () => runCrisisAlert());
   // 화면의 '최근 수집' 시각은 갱신, 결과 요약은 하루 2번 cron 것과 따로 보관
   const now = new Date().toISOString();
-  await sql`INSERT INTO site_config (key, value) VALUES ('last_crawl_at', ${now}), ('hourly_last_summary', ${JSON.stringify({ ranAt: now, results })})
+  // 기록엔 기사 목록(items)은 빼고 건수만 — 응답 본문(키 보유자)에만 목록 포함
+  const summary = results.map((r) => {
+    if (!r.detail || typeof r.detail !== "object" || !("items" in r.detail)) return r;
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    const { items, ...rest } = r.detail as Record<string, unknown>;
+    return { ...r, detail: rest };
+  });
+  await sql`INSERT INTO site_config (key, value) VALUES ('last_crawl_at', ${now}), ('hourly_last_summary', ${JSON.stringify({ ranAt: now, results: summary })})
     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`.catch((e) => console.error("[hourly] 기록 실패", e));
   return NextResponse.json({ ranAt: new Date().toISOString(), results });
 }
