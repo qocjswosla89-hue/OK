@@ -1,5 +1,7 @@
 import { GoogleGenerativeAI, type Tool } from "@google/generative-ai";
 import { sql } from "@/lib/db";
+import { isSportsResult } from "@/lib/sports";
+import { keywords, sameStory } from "@/lib/release-detect";
 import {
   isFinancialText,
   detectCompany,
@@ -124,6 +126,36 @@ export async function POST(req: Request) {
           blocks.push(`[${n}] (${s.type}) ${s.title}\n날짜: ${s.date}\n${body}`);
         };
 
+        // 논조 질문("부정 기사 있었어?", "악재", "좋은 기사")은 키워드 검색이 아니라 뉴스 모니터링의 논조 분류로 찾음
+        const asked = `${question} ${plan.query}`;
+        const askNeg = /부정|악재|악성|비판|논란|위기|리스크|안\s?좋은\s?(기사|보도|뉴스)|나쁜\s?(기사|보도|뉴스)/.test(asked);
+        const askPos = !askNeg && /긍정|호평|좋은\s?(기사|보도|뉴스)|칭찬/.test(asked);
+        const sentimentAsked = askNeg ? "부정" : askPos ? "긍정" : null;
+        if (sentimentAsked) {
+          const since = cutoff || new Date(Date.now() - 14 * 86400000).toISOString(); // 기간 미지정: 최근 2주
+          const rows = await sql`SELECT title, content, source_url, subsidiary, published_date, outlet_name, article_section
+              FROM news_monitoring
+              WHERE sentiment = ${sentimentAsked} AND published_date >= ${since}::timestamptz
+                AND (${sub}::text IS NULL OR subsidiary = ${sub})
+              ORDER BY published_date DESC LIMIT 60`.catch((e) => { console.error("[논조 검색]", e); return []; });
+          // 배구 경기 결과(연패 등)는 '부정'으로 분류돼도 회사 악재가 아니므로 제외 — 배구단 논란·사건은 남김
+          const picked = rows.filter((r) => !isSportsResult(r));
+          const sportsSkipped = rows.length - picked.length;
+          // 같은 건이 여러 매체에 실린 경우 대표 1건만
+          const seen: string[][] = [];
+          let total = 0;
+          for (const r of picked) {
+            const w = keywords(String(r.title || ""));
+            if (seen.some((x) => sameStory({ at: 0, words: x }, { at: 0, words: w }))) continue;
+            seen.push(w);
+            total++;
+            if (total > 10) continue;
+            add({ title: r.title, type: `언론 보도 · ${sentimentAsked}`, date: fmtDate(r.published_date), url: r.source_url || undefined },
+              `매체: ${r.outlet_name || "-"} / 계열사: ${r.subsidiary || "-"} / 논조 분류: ${sentimentAsked}\n${excerpt(r.content, plan.keywords, 300)}`);
+          }
+          blocks.unshift(`【논조 집계】 ${fmtDate(since)} 이후 '${sentimentAsked}'으로 분류된 기사 ${picked.length}건(같은 건 묶으면 ${total}건). 배구 경기 결과 기사 ${sportsSkipped}건은 제외함. 아래 ${Math.min(total, 10)}건이 최신순 대표 기사.`);
+        }
+
         const financial = isFinancialText(plan.query);
         // DART 실시간 재무수치 (실적 질문 시 — 기간 파악해서 해당 보고서 우선 조회)
         if (financial) {
@@ -136,7 +168,8 @@ export async function POST(req: Request) {
           }
         }
 
-        if (kw.length > 0) {
+        // 논조 질문이면 '부정'·'기사' 같은 말로 키워드 검색하면 무관한 자료만 붙으므로 생략
+        if (kw.length > 0 && !sentimentAsked) {
           // 제목 일치 3점 + 본문 일치 1점으로 관련도 순 정렬, 같으면 최신순
           const [prRows, newsRows, faqRows, qaRows] = await Promise.all([
             sql`SELECT title, content, published_date, subsidiary, release_type,
@@ -261,7 +294,7 @@ export async function POST(req: Request) {
           }
         }
 
-        const hasInternal = sources.length > 0;
+        const hasInternal = sources.length > 0 || !!sentimentAsked; // 논조 질문은 0건이어도 집계 자체가 답
         const useWeb = plan.web || !hasInternal;
         send({ status: "writing", count: sources.length, web: useWeb });
 
@@ -289,7 +322,8 @@ OK금융그룹 주요 계열사: OK저축은행, OK캐피탈.
 8. 결론을 첫 문장에 쓰고, 필요한 경우에만 세부사항을 짧은 불릿으로 이어가세요. 같은 내용을 반복하거나 질문을 되풀이하지 마세요.
 9. 마크다운을 쓰되 가볍게: 핵심어 **굵게**, 항목은 "- " 불릿, 수치 비교가 3개 항목 이상일 때만 표. 제목(#)은 쓰지 마세요.
 10. 이전 대비/비교를 요청받으면 참고 자료의 당기·전기 수치를 항목별로 나란히 제시하세요.
-11. 수시공시·결산공시는 제목과 공시일만 알 수 있습니다. 세부 내용(선임된 사람의 경력, 배당 금액 등)을 물으면 제목에서 알 수 있는 것만 답하고 원문 링크를 확인하라고 안내하세요.`;
+11. 수시공시·결산공시는 제목과 공시일만 알 수 있습니다. 세부 내용(선임된 사람의 경력, 배당 금액 등)을 물으면 제목에서 알 수 있는 것만 답하고 원문 링크를 확인하라고 안내하세요.
+12. 【논조 집계】가 있으면 그 건수를 첫 문장에 쓰고(예: "최근 2주간 부정으로 분류된 기사는 N건입니다"), 대표 기사를 주제별로 묶어 매체와 함께 짧게 정리하세요. 논조는 AI 자동 분류라 틀릴 수 있다는 점을 마지막에 한 줄로 덧붙이세요.`;
 
         if (history.length > 0) {
           prompt += "\n\n【이전 대화】\n";

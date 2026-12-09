@@ -2,6 +2,7 @@ import { sql } from "@/lib/db";
 import { keywords, sameStory } from "@/lib/release-detect";
 import { outletFromUrl } from "@/lib/outlet";
 import { SITE_URL, kakaoStatus, sendToMe } from "@/lib/kakao";
+import { isSports, SPORTS_ISSUE } from "@/lib/sports";
 
 // 부정 기사 조기 알림
 // 매시간 수집(GitHub 예약 실행 → /api/cron/hourly)과 하루 2번 cron 끝에 실행.
@@ -14,22 +15,8 @@ const SPREAD_HOURS = 3;
 const SPREAD_MIN = 3;        // 같은 건 3시간 새 3건 이상이면 확산 경고
 const QUIET_FROM = 23, QUIET_TO = 7; // 이 시간(KST)엔 카톡 생략 — 알림 목록·아침 브리핑에서 확인
 
-// 배구·당구·럭비 경기 결과(패배·연패)는 논조가 '부정'으로 나와도 위기가 아님 → 알림 제외
-// 제목에 경기 용어·V리그 팀명이 있거나, 스포츠 매체·스포츠 섹션 기사면 스포츠로 봄.
+// 배구·당구·럭비 경기 결과(패배·연패)는 논조가 '부정'으로 나와도 위기가 아님 → 알림 제외 (판별은 lib/sports.ts)
 // 같은 건으로 묶이는 최근 기사 중 하나라도 스포츠면 그 건 전체를 스포츠로 봄 ("비예나 합류 후 박철우 매직"처럼 용어가 없는 제목 대비)
-const SPORTS = new RegExp([
-  "배구|V-?리그|프로배구|세트|감독|득점|선수|코트|럭비|당구|PBA|LPBA|스포츠|구단|읏맨",
-  "연승|연패|완승|완패|진땀승|역전승|셧아웃|블로킹|공격수|세터|맹폭|외국인 선수|[0-9]+점",
-  "우리카드|대한항공|삼성화재|한국전력|KB손해보험|현대건설|흥국생명|도로공사|GS칼텍스|IBK기업은행|정관장|페퍼저축은행",
-].join("|"));
-const SPORTS_OUTLET = /OSEN|스포츠|스포티비|SPOTV|엑스포츠|마이데일리|점프볼|더스파이크|STN|thesportstimes|sportsseoul|sportschosun|xportsnews|mydaily|spotvnews|osen\./i;
-const isSports = (r: Row) =>
-  SPORTS.test(String(r.title || "")) ||
-  /스포츠|sports/i.test(String(r.article_section || "")) ||
-  SPORTS_OUTLET.test(`${r.outlet_name || ""} ${r.source_url || ""}`);
-
-// 단, 배구단도 우리 회사 일이므로 경기 결과가 아닌 논란·사건(폭행·징계·음주·경질 등)은 알림 (제목 앞에 [배구단] 표시)
-const SPORTS_ISSUE = /폭행|폭언|논란|징계|음주|비위|갑질|경질|사퇴|사과문|성희롱|성추행|도핑|승부조작|학폭|구설|고소|고발|소송|퇴출|물의|사건|사고|부상 은폐|임금 체불|해체|매각/;
 
 const REPEAT_HOURS = 36;     // 이미 알린 건과 같은 건이면 다시 알리지 않음 (같은 업계 기사가 매시간 따로 알림 가던 문제)
 const ESCALATE_MIN = 5;      // 이미 알린 건이라도 3시간 새 5건 이상 쏟아지면 '확산' 한 번 더 알림
