@@ -4,7 +4,7 @@
 // → 문체 한 가지로는 기자가 쓴 분석 기사와 구분이 안 됨 (공식 홈페이지 보도자료 게시판은 2025.12 이후 갱신 중단)
 // → 같은 건을 묶은 뒤, 묶음 안에 보도자료에만 나오는 흔적이 있는 것만 보도자료로 봄
 
-export type NewsRow = { title: string; content: string; source_url: string; subsidiary: string; published_date: string };
+export type NewsRow = { title: string; content: string; source_url: string; subsidiary: string; published_date: string; sentiment?: string | null };
 
 const BRAND = "(?:OK|오케이)(?:금융그룹|금융|저축은행|캐피탈|배정장학재단|넥스트)";
 // "OK금융그룹(회장 최윤)이 …" — 회사명 바로 뒤 괄호에 대표자, 그 뒤 회사가 주어 ("(대표 …)의 순익은"처럼 기자 문장은 제외)
@@ -52,6 +52,12 @@ export function sameStory(a: { at: number; words: string[] }, b: { at: number; w
 
 const isRoundup = (title: string) => /^\s*[\[【]/.test(title); // [금융권 소식], [단독], [기획] …
 
+// 우리가 낸 보도자료일 수 없는 건: 제재·고발·수사·사퇴 같은 위기성 제목 ("공정위, 부당지원 겨눈다…OK그룹 총수 고발 의견"이 보도자료로 잡혔던 문제)
+// 단, "보이스피싱 피해 예방 캠페인"처럼 위기 단어를 쓰는 우리 캠페인·협약 자료는 살림
+const CRISIS_TITLE = /고발|고소|제재|징계|과징금|과태료|수사|압수수색|기소|검찰|유출|해킹|논란|의혹|비리|횡령|배임|사퇴|경질|소송|피소|부당|갑질|위반|적발|결렬|난항|급감|부실|암초|직격탄/;
+const OUR_CAMPAIGN = /예방|근절|방지|캠페인|협약|MOU|업무협약|후원|기부/;
+const isCrisisTitle = (title: string) => CRISIS_TITLE.test(title) && !OUR_CAMPAIGN.test(title);
+
 // 시간순 정렬된 기사를 같은 건끼리 묶음 — 겹치는 기사끼리 모두 합침 (먼저 만든 묶음에만 붙이면 같은 건이 둘로 갈라짐)
 // 보도자료 성과 리포트(release-coverage.ts)도 같은 묶음을 씀
 export function groupStories<T extends { at: number; words: string[] }>(items: T[]): T[][] {
@@ -95,8 +101,15 @@ export function pickReleases(rows: NewsRow[], hidden: Set<string> = new Set(), o
       (photo.some((x) => STARTS_WITH_BRAND.test(x.row.title)) && s.length >= 3) ||
       (s.length >= 2 && s.some((x) => hasOrg(x.row.title, orgs)));
     if (!isRelease || s.some((x) => hidden.has(x.row.source_url))) continue; // 관리자가 '보도자료 아님' 지정한 건 제외
+    // 말머리 기사 묶음([금융레이더] 등)뿐인 건, 위기성 제목, 절반 넘게 '부정'으로 분류된 건은 보도자료 아님
+    if (plain.length === 0) continue;
+    // 묶음이 넓게 합쳐질 수 있어 한두 건이 아니라 비율로 판단 (보도자료 건에 비판 기사 1건 섞여도 살림)
+    if (plain.filter((x) => isCrisisTitle(x.row.title)).length * 3 > plain.length) continue;
+    const neg = s.filter((x) => x.row.sentiment === "부정").length;
+    if (neg * 2 > s.length) continue;
     // 대표: 흔적 있는 일반 제목 → 아무 일반 제목 → 첫 기사
     const rep = [...paren, ...said, ...photo].find((x) => !isRoundup(x.row.title)) || plain[0] || s[0];
+    if (isCrisisTitle(rep.row.title)) continue;
     picked.push(rep.row);
   }
   return picked;

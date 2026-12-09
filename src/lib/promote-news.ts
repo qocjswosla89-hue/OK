@@ -40,7 +40,7 @@ export async function setOverride(sourceUrl: string, include: boolean) {
 
 // 수집된 뉴스 전체를 다시 판별해 보도자료 목록을 맞춤 (기준이 바뀌어도 과거분까지 반영)
 export async function promoteNewsToReleases() {
-  const rows = (await sql`SELECT title, content, source_url, subsidiary, published_date FROM news_monitoring`) as NewsRow[];
+  const rows = (await sql`SELECT title, content, source_url, subsidiary, published_date, sentiment FROM news_monitoring`) as NewsRow[];
   await ensureOverrideTable();
   const ov = (await sql`SELECT source_url, include FROM release_overrides`) as { source_url: string; include: boolean }[];
   const hidden = new Set(ov.filter((o) => !o.include).map((o) => o.source_url));
